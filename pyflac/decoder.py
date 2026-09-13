@@ -82,6 +82,7 @@ class _Decoder:
         This instance is automatically released when there are no more references to the decoder.
         """
         self._error = None
+        self._blocking = True
         self._decoder = _ffi.gc(_lib.FLAC__stream_decoder_new(), _lib.FLAC__stream_decoder_delete)
         self._decoder_handle = _ffi.new_handle(self)
         self.logger = logging.getLogger(__name__)
@@ -367,6 +368,7 @@ class OneShotDecoder(_Decoder):
         self._event = threading.Event()
         self._event.set()
         self._lock = threading.Lock()
+        self._blocking = False
         self.write_callback = write_callback
 
         rc = _lib.FLAC__stream_decoder_init_stream(
@@ -384,8 +386,15 @@ class OneShotDecoder(_Decoder):
         if rc != _lib.FLAC__STREAM_DECODER_INIT_STATUS_OK:
             raise DecoderInitException(rc)
 
-        while len(self._buffer) > 0:
-            _lib.FLAC__stream_decoder_process_single(self._decoder)
+        while True:
+            # ----------------------------------------------------------
+            # Processing stops on a fatal error, or once the whole of
+            # the buffer has been consumed.
+            # ----------------------------------------------------------
+            if not _lib.FLAC__stream_decoder_process_single(self._decoder):
+                break
+            if self.state == DecoderState.END_OF_STREAM:
+                break
 
         self._done = True
         super().finish()
@@ -406,8 +415,14 @@ def _read_callback(_decoder,
     # ----------------------------------------------------------
     # Wait until there is something in the buffer, or an error
     # occurs, or the end of the stream is reached.
+    #
+    # A non-blocking decoder is handed all of its data up front
+    # and is processed in the calling thread, so there is no
+    # producer to wait on here, and waiting would deadlock.
     # ----------------------------------------------------------
-    decoder._event.wait()
+    if decoder._blocking:
+        decoder._event.wait()
+
     if decoder._error:
         # ----------------------------------------------------------
         # If an error has been issued via the error callback, then
@@ -430,6 +445,15 @@ def _read_callback(_decoder,
     data = bytes()
     maximum_bytes = int(num_bytes[0])
     decoder._lock.acquire()
+    if not decoder._blocking and len(decoder._buffer) == 0:
+        # ----------------------------------------------------------
+        # There is no producer to supply more data, so an exhausted
+        # buffer is the end of the stream.
+        # ----------------------------------------------------------
+        decoder._lock.release()
+        num_bytes[0] = 0
+        return _lib.FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM
+
     if len(decoder._buffer[0]) <= maximum_bytes:
         data = decoder._buffer.popleft()
         maximum_bytes -= len(data)
