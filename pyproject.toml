@@ -7,7 +7,13 @@
 #
 # ------------------------------------------------------------------------------
 [build-system]
-requires = ["setuptools>=42", "cffi>=1.4.0", "wheel"]
+requires = [
+    "setuptools>=61",
+    "cffi>=1.4.0; python_version < '3.13'",
+    "cffi>=1.17.1; python_version == '3.13'",
+    "cffi>=2; python_version >= '3.14'",
+    "wheel",
+]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -30,9 +36,17 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Multimedia :: Sound/Audio",
 ]
-dependencies = ["cffi>=1.4.0", "numpy>=1.22", "SoundFile>=0.11"]
+dependencies = [
+    "cffi>=1.4.0; python_version < '3.13'",
+    "cffi>=1.17.1; python_version == '3.13'",
+    "cffi>=2; python_version >= '3.14'",
+    "numpy>=1.22",
+    "SoundFile>=0.11",
+]
 
 [project.scripts]
 pyflac = "pyflac.__main__:main"
@@ -40,3 +54,20 @@ pyflac = "pyflac.__main__:main"
 [tool.setuptools.packages.find]
 include = ["pyflac*"]
 exclude = ["assets", "docs", "scripts"]
+
+[tool.cibuildwheel]
+build = ["cp313-*", "cp314-*"]
+skip = ["*-musllinux_*"]
+archs = ["native"]
+test-command = "python -m unittest discover -s \"{project}/tests\""
+
+[tool.cibuildwheel.windows]
+# __init__.py loads the bundled DLL by absolute path before importing CFFI.
+repair-wheel-command = ""
+
+[tool.cibuildwheel.linux]
+# The bundled aarch64 libFLAC uses GLIBC_2.29 symbols.
+manylinux-aarch64-image = "manylinux_2_34"
+
+[tool.cibuildwheel.macos]
+environment = { MACOSX_DEPLOYMENT_TARGET = "13.0" }

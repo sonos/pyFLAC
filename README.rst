@@ -58,3 +58,23 @@ For more information, print the help info. ::
 .. note::
     If you didn't install pyFLAC globally then the command line tool will not be installed on your PATH.
     However you should still be able to access the tool with `python3 -m pyflac`.
+
+Binary wheels for CPython 3.13 and 3.14
+---------------------------------------
+
+The Binary wheels workflow builds standard GIL-enabled CPython wheels on
+Linux (glibc x86_64 and ARM64), macOS (Intel and Apple Silicon) and Windows
+(x64). Enable Actions in the fork and open a pull request against develop
+or main. Pull requests and pushes to those branches build Linux, Windows
+and Intel macOS wheels. Pushing a tag matching ``v*`` also builds Apple
+Silicon wheels. To test Apple Silicon separately, select Actions, Binary
+wheels, Run workflow and choose ``apple-silicon`` (default) or ``all``.
+Each job installs its wheels outside the checkout and runs the test suite.
+
+Download the artifact matching your system from the workflow run, extract
+it into wheelhouse and install from a fresh virtual environment with::
+
+    python -m pip install --only-binary=:all: --find-links=wheelhouse pyFLAC==3.0.0
+
+The workflow uploads artifacts to GitHub Actions only. Source installations
+require a C compiler and Python headers.
