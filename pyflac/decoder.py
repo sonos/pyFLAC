@@ -98,6 +98,12 @@ class _Decoder:
         """
         _lib.FLAC__stream_decoder_finish(self._decoder)
 
+    def _check_error(self):
+        if isinstance(self._error, Exception):
+            raise DecoderProcessException(str(self._error)) from self._error
+        if self._error:
+            raise DecoderProcessException(self._error)
+
     # -- State
 
     @property
@@ -194,7 +200,7 @@ class StreamDecoder(_Decoder):
         the stream. This should be run in a separate thread.
         """
         if not _lib.FLAC__stream_decoder_process_until_end_of_stream(self._decoder):
-            self._error = 'A fatal read, write, or memory allocation error occurred'
+            self._error = self._error or 'A fatal read, write, or memory allocation error occurred'
 
     def process(self, data: bytes):
         """
@@ -237,8 +243,7 @@ class StreamDecoder(_Decoder):
         self._event.set()
         self._thread.join()
         super().finish()
-        if self._error:
-            raise DecoderProcessException(self._error)
+        self._check_error()
 
 
 class FileDecoder(_Decoder):
@@ -261,11 +266,7 @@ class FileDecoder(_Decoder):
 
         self.__output = None
         self.write_callback = self._write_callback
-        if output_file:
-            self.__output_file = output_file
-        else:
-            output_file = tempfile.NamedTemporaryFile(suffix='.wav')
-            self.__output_file = Path(output_file.name)
+        self.__output_file = output_file
 
         c_input_filename = _ffi.new('char[]', str(input_file).encode('utf-8'))
         rc = _lib.FLAC__stream_decoder_init_file(
@@ -291,14 +292,28 @@ class FileDecoder(_Decoder):
             DecoderProcessException: if any fatal read, write, or memory allocation
                 error occurred (meaning decoding must stop)
         """
-        result = _lib.FLAC__stream_decoder_process_until_end_of_stream(self._decoder)
-        if self.state != DecoderState.END_OF_STREAM and not result:
-            raise DecoderProcessException(str(self.state))
+        if self.__output_file is not None:
+            return self._process_file()
 
-        self.finish()
+        with tempfile.TemporaryDirectory() as directory:
+            self.__output_file = Path(directory) / 'output.wav'
+            try:
+                return self._process_file()
+            finally:
+                self.__output_file = None
 
-        if self.__output:
-            self.__output.close()
+    def _process_file(self):
+        try:
+            result = _lib.FLAC__stream_decoder_process_until_end_of_stream(self._decoder)
+            self._check_error()
+            if self.state != DecoderState.END_OF_STREAM and not result:
+                raise DecoderProcessException(str(self.state))
+        finally:
+            self.finish()
+            if self.__output is not None:
+                self.__output.close()
+
+        if self.__output is not None:
             return sf.read(str(self.__output_file), always_2d=True)
 
     def _write_callback(self, data: np.ndarray, sample_rate: int, num_channels: int, num_samples: int):
@@ -356,6 +371,7 @@ class OneShotDecoder(_Decoder):
 
     Raises:
         DecoderInitException: If initialisation of the decoder fails
+        DecoderProcessException: If decoding or the write callback fails
     """
     def __init__(self,
                  write_callback: Callable[[np.ndarray, int, int, int], None],
@@ -363,7 +379,8 @@ class OneShotDecoder(_Decoder):
         super().__init__()
         self._done = False
         self._buffer = deque()
-        self._buffer.append(buffer)
+        if buffer:
+            self._buffer.append(buffer)
         self._event = threading.Event()
         self._event.set()
         self._lock = threading.Lock()
@@ -384,11 +401,14 @@ class OneShotDecoder(_Decoder):
         if rc != _lib.FLAC__STREAM_DECODER_INIT_STATUS_OK:
             raise DecoderInitException(rc)
 
-        while len(self._buffer) > 0:
-            _lib.FLAC__stream_decoder_process_single(self._decoder)
-
-        self._done = True
-        super().finish()
+        try:
+            result = _lib.FLAC__stream_decoder_process_until_end_of_stream(self._decoder)
+            self._check_error()
+            if not result:
+                raise DecoderProcessException(str(self.state))
+        finally:
+            self._done = True
+            super().finish()
 
 
 @_ffi.def_extern(error=_lib.FLAC__STREAM_DECODER_READ_STATUS_ABORT)
@@ -407,6 +427,10 @@ def _read_callback(_decoder,
     # Wait until there is something in the buffer, or an error
     # occurs, or the end of the stream is reached.
     # ----------------------------------------------------------
+    # A one-shot buffer has no producer to signal that more data is coming.
+    if isinstance(decoder, OneShotDecoder) and not decoder._buffer:
+        num_bytes[0] = 0
+        return _lib.FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM
     decoder._event.wait()
     if decoder._error:
         # ----------------------------------------------------------
@@ -490,8 +514,17 @@ def _write_callback(_decoder,
 
     If an exception is raised here, the abort status is returned.
     """
-    channels = []
     decoder = _ffi.from_handle(client_data)
+    try:
+        return _write_frame(decoder, frame, buffer)
+    except Exception as exc:
+        # Never let a Python exception cross the CFFI boundary.
+        decoder._error = exc
+        return _lib.FLAC__STREAM_DECODER_WRITE_STATUS_ABORT
+
+
+def _write_frame(decoder, frame, buffer):
+    channels = []
 
     # --------------------------------------------------------------
     # Data comes from libFLAC in a 32bit array, where the 16bit
@@ -500,7 +533,7 @@ def _write_callback(_decoder,
     bytes_per_frame = frame.header.blocksize * np.dtype(np.int32).itemsize
 
     if frame.header.bits_per_sample not in (16, 32):
-        raise ValueError('Only int16/int32 data type is supported')
+        raise ValueError(f'Unsupported FLAC bit depth: {frame.header.bits_per_sample} (expected 16 or 32)')
 
     # --------------------------------------------------------------
     # The buffer contains an array of pointers to decoded channels
@@ -545,5 +578,6 @@ def _error_callback(_decoder,
     message = _ffi.string(
         _lib.FLAC__StreamDecoderErrorStatusString[status]).decode()
     decoder.logger.error(f'Error in libFLAC decoder: {message}')
-    decoder._error = message
-    decoder._event.set()
+    decoder._error = decoder._error or message
+    if hasattr(decoder, '_event'):
+        decoder._event.set()

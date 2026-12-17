@@ -8,6 +8,7 @@ include tests/data/*.wav
 include tests/data/*.flac
 include tests/test_encoder.py
 include tests/test_decoder.py
+include tests/test_stream_roundtrip.py
 include pyflac/builder/*.py
 include pyflac/include/FLAC/*.h
 include pyflac/libraries/LICENSE
