@@ -1,6 +1,12 @@
 pyFLAC Changelog
 ----------------
 
+**Unreleased**
+
+* Added support for 24-bit audio, using `int32` arrays to hold the samples (see discussion #17).
+* Added `bits_per_sample` argument to the `StreamEncoder`.
+* Fixed `FileDecoder` writing 32-bit audio to a 16-bit WAV file.
+
 **v3.0.0**
 
 * Fixed bug in the shutdown behaviour of the `StreamDecoder` (see #22 and #23).

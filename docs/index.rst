@@ -30,7 +30,7 @@ of the compression to the terminal. ::
 Limitations
 -----------
 
-- pyFLAC only supports 16-bit and 32-bit audio.
+- pyFLAC only supports 16-bit, 24-bit and 32-bit audio. 24-bit samples are held in `int32` arrays.
 - FLAC metadata handling is not implemented.
 - The built in libraries do not include OGG support.
 
