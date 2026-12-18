@@ -33,17 +33,23 @@ class Passthrough:
         info = sf.info(str(args.input_file))
         if info.subtype == 'PCM_16':
             dtype = 'int16'
-        elif info.subtype == 'PCM_32':
+        elif info.subtype in ('PCM_24', 'PCM_32'):
             dtype = 'int32'
         else:
-            raise ValueError(f'WAV input data type must be either PCM_16 or PCM_32: Got {info.subtype}')
+            raise ValueError(f'WAV input data type must be either PCM_16, PCM_24 or PCM_32: Got {info.subtype}')
 
         self.data, self.sr = sf.read(args.input_file, dtype=dtype, always_2d=True)
+        bits_per_sample = None
+        if info.subtype == 'PCM_24':
+            # SoundFile returns 24-bit data in the most significant bits
+            self.data >>= 8
+            bits_per_sample = 24
 
         self.encoder = pyflac.StreamEncoder(
             write_callback=self.encoder_callback,
             sample_rate=self.sr,
             blocksize=args.block_size,
+            bits_per_sample=bits_per_sample,
         )
 
         self.decoder = pyflac.StreamDecoder(

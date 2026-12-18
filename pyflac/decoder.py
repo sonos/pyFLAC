@@ -82,6 +82,7 @@ class _Decoder:
         This instance is automatically released when there are no more references to the decoder.
         """
         self._error = None
+        self._bits_per_sample = None
         self._decoder = _ffi.gc(_lib.FLAC__stream_decoder_new(), _lib.FLAC__stream_decoder_delete)
         self._decoder_handle = _ffi.new_handle(self)
         self.logger = logging.getLogger(__name__)
@@ -244,7 +245,7 @@ class StreamDecoder(_Decoder):
 class FileDecoder(_Decoder):
     """
     The pyFLAC file decoder reads the encoded audio data directly from a FLAC
-    file and writes to a WAV file.
+    file and writes to a WAV file with the same bit depth.
 
     Args:
         input_file (pathlib.Path): Path to the input FLAC file
@@ -306,10 +307,15 @@ class FileDecoder(_Decoder):
         Internal callback to write the decoded data to a WAV file.
         """
         if self.__output is None:
+            # Without a subtype, SoundFile writes WAV files as PCM_16
+            subtype = {24: 'PCM_24', 32: 'PCM_32'}.get(self._bits_per_sample)
             self.__output = sf.SoundFile(
                 self.__output_file, mode='w', channels=num_channels,
-                samplerate=sample_rate
+                samplerate=sample_rate, subtype=subtype
             )
+        if self._bits_per_sample == 24:
+            # SoundFile expects 24-bit data in the most significant bits
+            data = data << 8
         self.__output.write(data)
 
 
@@ -494,13 +500,17 @@ def _write_callback(_decoder,
     decoder = _ffi.from_handle(client_data)
 
     # --------------------------------------------------------------
-    # Data comes from libFLAC in a 32bit array, where the 16bit
-    # audio data sits in the least significant bits.
+    # Data comes from libFLAC in a 32bit array, where 16bit and 24bit
+    # audio data sits in the least significant bits. There is no 24bit
+    # type in numpy, so 24bit samples are returned as int32 with their
+    # values unchanged.
     # --------------------------------------------------------------
     bytes_per_frame = frame.header.blocksize * np.dtype(np.int32).itemsize
 
-    if frame.header.bits_per_sample not in (16, 32):
-        raise ValueError('Only int16/int32 data type is supported')
+    if frame.header.bits_per_sample not in (16, 24, 32):
+        raise ValueError('Only 16-bit, 24-bit and 32-bit audio is supported')
+
+    decoder._bits_per_sample = frame.header.bits_per_sample
 
     # --------------------------------------------------------------
     # The buffer contains an array of pointers to decoded channels
@@ -514,7 +524,7 @@ def _write_callback(_decoder,
         npbuffer = np.frombuffer(cbuffer, dtype='int32')
         if frame.header.bits_per_sample == 16:
             channels.append(npbuffer.astype(np.int16))
-        elif frame.header.bits_per_sample == 32:
+        else:
             channels.append(npbuffer)
     output = np.column_stack(channels)
     decoder.write_callback(

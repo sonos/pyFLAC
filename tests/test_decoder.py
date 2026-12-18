@@ -16,11 +16,13 @@ import time
 import unittest
 
 import numpy as np
+import soundfile as sf
 from pyflac.decoder import _Decoder
 from pyflac import (
     FileDecoder,
     StreamDecoder,
     OneShotDecoder,
+    StreamEncoder,
     DecoderState,
     DecoderInitException,
     DecoderProcessException
@@ -149,6 +151,22 @@ class TestFileDecoder(unittest.TestCase):
         self.default_kwargs['output_file'] = pathlib.Path(self.temp_file.name)
         self.decoder = FileDecoder(**self.default_kwargs)
         self.assertIsNotNone(self.decoder.process())
+
+    def test_process_32_bit_lossless(self):
+        """ Test that full range 32-bit audio is written without loss """
+        samples = np.random.RandomState(0).randint(-2 ** 31, 2 ** 31, size=(10000, 2), dtype=np.int64).astype(np.int32)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            flac = pathlib.Path(temp_dir) / 'input.flac'
+            output = pathlib.Path(temp_dir) / 'output.wav'
+            encoded = []
+            encoder = StreamEncoder(sample_rate=48000, write_callback=lambda buffer, *_: encoded.append(buffer))
+            encoder.process(samples)
+            encoder.finish()
+            flac.write_bytes(b''.join(encoded))
+            FileDecoder(input_file=flac, output_file=output).process()
+            self.assertEqual(sf.info(str(output)).subtype, 'PCM_32')
+            decoded, _ = sf.read(str(output), dtype='int32')
+            np.testing.assert_array_equal(decoded, samples)
 
 
 class TestOneShotDecoder(unittest.TestCase):
